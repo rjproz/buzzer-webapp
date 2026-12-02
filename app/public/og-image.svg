@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="lime" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c8ff63"/>
+      <stop offset="1" stop-color="#7ee600"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0.12" cy="0.05" r="0.75">
+      <stop offset="0" stop-color="#4de3ff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#4de3ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0.92" cy="0.05" r="0.7">
+      <stop offset="0" stop-color="#b8ff3d" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#b8ff3d" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1.5" fill="#233244" opacity="0.55"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="630" fill="#080b10"/>
+  <rect width="1200" height="630" fill="url(#glowA)"/>
+  <rect width="1200" height="630" fill="url(#glowB)"/>
+  <rect x="640" y="0" width="560" height="630" fill="url(#dots)" opacity="0.5"/>
+
+  <g transform="translate(82 70)">
+    <rect width="96" height="96" rx="22" fill="url(#lime)"/>
+    <g transform="translate(18 18) scale(0.94)">
+      <path d="M36.5 6 16 35h11.5L25.5 58 47 27.5H35.3L36.5 6Z" fill="#05070a"/>
+    </g>
+  </g>
+
+  <text x="206" y="143" font-family="Helvetica, Arial, sans-serif" font-size="72" font-weight="700" fill="#eaf1fb" letter-spacing="-2">Buzzer</text>
+  <text x="208" y="181" font-family="Helvetica, Arial, sans-serif" font-size="23" font-weight="600" fill="#4de3ff" letter-spacing="4">REAL-TIME QUIZ BUZZER</text>
+
+  <text x="82" y="323" font-family="Helvetica, Arial, sans-serif" font-size="62" font-weight="700" fill="#b8ff3d" letter-spacing="-2">Buzz in.</text>
+  <text x="82" y="393" font-family="Helvetica, Arial, sans-serif" font-size="62" font-weight="700" fill="#eaf1fb" letter-spacing="-2">Fair for everyone.</text>
+
+  <text x="84" y="457" font-family="Helvetica, Arial, sans-serif" font-size="28" fill="#8fa0b6">Players join with a 6-digit room code and buzz from their phones.</text>
+  <text x="84" y="497" font-family="Helvetica, Arial, sans-serif" font-size="28" fill="#8fa0b6">Clock-synced local click timing keeps rankings fair.</text>
+
+  <line x1="84" y1="548" x2="1116" y2="548" stroke="#1b2836" stroke-width="2"/>
+  <text x="84" y="590" font-family="Helvetica, Arial, sans-serif" font-size="22" fill="#6f8096">Created by Rajkumar Pramanik · RJproz</text>
+  <text x="1116" y="590" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="22" fill="#4de3ff">rjproz@hybriona.com</text>
+
+  <g transform="translate(940 150) scale(2.3)" opacity="0.08">
+    <path d="M36.5 6 16 35h11.5L25.5 58 47 27.5H35.3L36.5 6Z" fill="#b8ff3d"/>
+  </g>
+</svg>

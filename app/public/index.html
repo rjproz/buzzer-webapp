@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#080b10">
+  <meta name="buzzer-base-locked" content="__BASE_LOCKED__">
+  <base href="__BASE_HREF__">
+  <script nonce="__CSP_NONCE__">
+    (function () {
+      var baseElement = document.querySelector('base');
+      var lockedElement = document.querySelector('meta[name="buzzer-base-locked"]');
+      var locked = lockedElement && lockedElement.content === '1';
+      var path = window.location.pathname;
+
+      if (locked) {
+        if (!baseElement) return;
+        try {
+          var configured = new URL(baseElement.href);
+          var configuredPath = configured.pathname;
+          var sameOriginHref = window.location.origin + configuredPath;
+          baseElement.href = sameOriginHref;
+
+          if (
+            configuredPath !== '/' &&
+            path === configuredPath.replace(/\/$/, '')
+          ) {
+            window.history.replaceState(
+              null,
+              '',
+              configuredPath + window.location.search + window.location.hash
+            );
+          }
+        } catch (_) {}
+        return;
+      }
+
+      var base = path;
+      if (/\.html?$/i.test(base)) {
+        base = base.slice(0, base.lastIndexOf('/') + 1);
+      } else if (base.charAt(base.length - 1) !== '/') {
+        base += '/';
+      }
+
+      base = '/' + base.replace(/^\/+/, '');
+      var href = window.location.origin + base;
+      if (baseElement) baseElement.href = href;
+
+      if (path !== base) {
+        try {
+          window.history.replaceState(
+            null,
+            '',
+            base + window.location.search + window.location.hash
+          );
+        } catch (_) {}
+      }
+    })();
+  </script>
+  <meta name="buzzer-ws-url" content="">
+  <title>Buzzer — Fair Real-Time Quiz Buzzer</title>
+
+  <meta
+    name="description"
+    content="Run a live multiplayer quiz buzzer in your browser. Players join with a 6-digit room code and buzz from their phones. Clock-synced local click timing keeps rankings fair."
+  >
+  <meta
+    name="keywords"
+    content="buzzer, quiz buzzer, online buzzer, real-time buzzer, multiplayer quiz, classroom buzzer, trivia buzzer, host buzzers, fair buzzer"
+  >
+  <meta name="author" content="Rajkumar Pramanik">
+  <meta name="creator" content="Rajkumar Pramanik">
+  <meta name="publisher" content="Rajkumar Pramanik">
+  <meta name="copyright" content="Rajkumar Pramanik">
+  <meta name="application-name" content="Buzzer">
+  <meta name="language" content="en">
+  <meta name="robots" content="__ROBOTS_CONTENT__">
+  <meta name="googlebot" content="__ROBOTS_CONTENT__">
+  <meta name="bingbot" content="__ROBOTS_CONTENT__">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Buzzer">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="msapplication-TileColor" content="#080b10">
+  <meta name="msapplication-config" content="browserconfig.xml">
+
+  <link rel="canonical" href="__SITE_URL__">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+  <link rel="mask-icon" href="favicon.svg" color="#b8ff3d">
+  <link rel="manifest" href="manifest.webmanifest">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Buzzer">
+  <meta property="og:title" content="Buzzer — Fair Real-Time Quiz Buzzer">
+  <meta
+    property="og:description"
+    content="Run a live multiplayer quiz buzzer in your browser. Players join with a 6-digit room code and buzz from their phones. Clock-synced local click timing keeps rankings fair."
+  >
+  <meta property="og:url" content="__SITE_URL__">
+  <meta property="og:image" content="__SITE_URL__og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Buzzer — fair real-time quiz buzzer">
+  <meta property="og:locale" content="en_US">
+
+  <!-- Twitter -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Buzzer — Fair Real-Time Quiz Buzzer">
+  <meta
+    name="twitter:description"
+    content="Run a live multiplayer quiz buzzer in your browser. Clock-synced local click timing keeps rankings fair."
+  >
+  <meta name="twitter:image" content="__SITE_URL__og-image.png">
+  <meta name="twitter:image:alt" content="Buzzer — fair real-time quiz buzzer">
+
+  <!-- Structured data -->
+  <script type="application/ld+json" nonce="__CSP_NONCE__">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "Buzzer",
+    "alternateName": "Buzzer — Fair Real-Time Quiz Buzzer",
+    "url": "__SITE_URL_JSON__",
+    "description": "Run a live multiplayer quiz buzzer in your browser. Players join with a 6-digit room code and buzz from their phones. Clock-synced local click timing keeps rankings fair.",
+    "applicationCategory": "GameApplication",
+    "operatingSystem": "Any",
+    "browserRequirements": "Requires JavaScript and WebSocket support",
+    "isAccessibleForFree": true,
+    "inLanguage": "en",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "author": {
+      "@type": "Person",
+      "name": "Rajkumar Pramanik",
+      "email": "rjproz@hybriona.com"
+    },
+    "featureList": [
+      "Host-chosen 6-digit room codes",
+      "Cookie-based player rejoin",
+      "Live host and player presence",
+      "Server-ranked buzz order",
+      "Clock-synced local click timing",
+      "Lock and unlock buzzers",
+      "Dark responsive interface"
+    ],
+    "image": "__SITE_URL_JSON__og-image.png"
+  }
+  </script>
+
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <noscript>
+    <p class="noscript">Buzzer needs JavaScript enabled to join or host a room.</p>
+  </noscript>
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-left">
+        <a class="brand" href="./" aria-label="Buzzer home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
+              <path d="M13.2 2 4.6 13.4h5.1L8.9 22l8.5-11.4h-5.1L13.2 2Z" />
+            </svg>
+          </span>
+          <span>Buzzer</span>
+        </a>
+        <span id="navSession" class="nav-session" hidden>
+          <span class="nav-session-label">Session</span>
+          <strong id="navSessionCode">------</strong>
+        </span>
+      </div>
+      <span id="conn" class="conn" data-state="idle" aria-live="polite">
+        <span class="conn-dot" aria-hidden="true"></span>
+        <span id="connText">Connecting…</span>
+      </span>
+    </header>
+
+    <main class="main">
+      <section id="view-landing" class="view landing">
+        <div class="hero">
+          <p class="eyebrow">Real-time quiz buzzer</p>
+          <h1>Buzz in.<br><span>Fair for everyone.</span></h1>
+          <p class="lede">
+            Ordered by the exact instant you tapped on your device — normalised across clocks,
+            but never reordered by network delay. Shown in each player's local time. No
+            accounts and no app install.
+          </p>
+        </div>
+
+        <div class="landing-grid">
+          <form id="joinForm" class="card" autocomplete="off">
+            <h2>Join a session</h2>
+            <label for="joinCode">6-digit room code</label>
+            <input id="joinCode" name="code" inputmode="numeric" pattern="[0-9]*" maxlength="6"
+                   placeholder="123456" autocomplete="one-time-code" spellcheck="false" required>
+            <label for="joinName">Your name</label>
+            <input id="joinName" name="name" maxlength="24" placeholder="Alex" required>
+            <button class="btn primary" type="submit">Join session</button>
+          </form>
+
+          <form id="hostForm" class="card host-card" autocomplete="off">
+            <h2>Host a session</h2>
+            <p class="muted">
+              Choose the 6-digit room code players will use, then share the invite link.
+            </p>
+            <label for="hostCodeInput">6-digit room code</label>
+            <input id="hostCodeInput" name="code" inputmode="numeric" pattern="[0-9]*" maxlength="6"
+                   placeholder="123456" spellcheck="false" required>
+            <button id="hostBtn" class="btn primary" type="submit">Create / resume room</button>
+            <button id="resumePlayerBtn" class="btn ghost" type="button" hidden></button>
+          </form>
+        </div>
+
+        <p class="footnote">
+          Your browser gets a single anonymous identity cookie the first time it opens the app.
+          Return with the same browser to resume as host or player. Multiple rooms can run at once
+          without affecting each other.
+        </p>
+      </section>
+
+      <section id="view-player" class="view" hidden>
+        <div class="player-layout">
+          <div class="buzz-panel">
+            <div id="playerState" class="status-pill locked">Locked</div>
+            <button id="buzzBtn" class="buzz-btn" type="button" disabled>
+              <span class="buzz-ring" aria-hidden="true"></span>
+              <span class="buzz-label">BUZZ</span>
+              <span class="buzz-sub" id="buzzHint">Waiting for the host…</span>
+            </button>
+            <p id="playerResult" class="player-result" aria-live="polite"></p>
+          </div>
+
+          <div class="player-side">
+            <div class="card results-card">
+              <div class="card-head">
+                <h2>Players &amp; buzz order</h2>
+                <span id="playerCount" class="muted"></span>
+              </div>
+              <ol id="playerRankList" class="rank-list combined-list"></ol>
+            </div>
+          </div>
+        </div>
+
+        <div id="playerBanner" class="reconnect-banner" role="status" hidden>
+          <span class="conn-dot" aria-hidden="true"></span>
+          <span id="playerBannerText">Reconnecting…</span>
+        </div>
+
+        <div class="room-bar card">
+          <div class="room-meta">
+            <span class="label">Session</span>
+            <strong id="playerCode">------</strong>
+          </div>
+          <div class="room-meta">
+            <span class="label">You</span>
+            <strong id="playerName">—</strong>
+          </div>
+          <div class="room-meta">
+            <span class="label">Host</span>
+            <strong id="playerHostStatus">—</strong>
+          </div>
+          <button id="leaveBtn" class="btn small ghost" type="button">Leave</button>
+        </div>
+      </section>
+
+      <section id="view-host" class="view" hidden>
+        <div class="host-layout">
+          <div class="card controls-card">
+            <div class="card-head">
+              <h2>Buzzers</h2>
+              <span id="hostState" class="status-pill locked">Locked</span>
+            </div>
+
+            <button id="hostLockBtn" class="btn primary big" type="button">Unlock buzzers</button>
+
+            <div class="control-row">
+              <button id="hostNewRoundBtn" class="btn" type="button">New round</button>
+            </div>
+          </div>
+
+          <div class="card results-card">
+            <div class="card-head">
+              <h2>Players &amp; buzz order</h2>
+              <span id="hostPlayerHint" class="muted"></span>
+            </div>
+            <ol id="hostRankList" class="rank-list combined-list"></ol>
+          </div>
+        </div>
+
+        <div class="room-bar card">
+          <div class="room-meta">
+            <span class="label">Session</span>
+            <strong id="hostCode">------</strong>
+          </div>
+          <div class="room-meta">
+            <span class="label">Players</span>
+            <strong id="hostCount">0</strong>
+          </div>
+          <div class="room-actions">
+            <button id="hostLinkBtn" class="btn small" type="button">Copy invite link</button>
+            <button id="hostLeaveBtn" class="btn small ghost" type="button">Leave view</button>
+            <button id="hostEndBtn" class="btn small danger" type="button">End session</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Created by Rajkumar Pramanik <span class="footer-alias">“RJproz”</span></span>
+      <a href="mailto:rjproz@hybriona.com">rjproz@hybriona.com</a>
+    </footer>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <dialog
+    id="confirmDialog"
+    class="confirm-dialog"
+    aria-labelledby="confirmTitle"
+    aria-describedby="confirmMessage"
+  >
+    <div class="confirm-card">
+      <p class="confirm-eyebrow">Please confirm</p>
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmMessage" class="confirm-message"></p>
+      <div class="confirm-actions">
+        <button id="confirmCancel" class="btn ghost" type="button">Cancel</button>
+        <button id="confirmAccept" class="btn primary" type="button">Confirm</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>

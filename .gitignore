@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Generated deployment output (recreate with ./build.sh)
+build/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Test / coverage output
+coverage/
+.nyc_output/
+
+# OS / editor / temp files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*.tmp
+.cache/
