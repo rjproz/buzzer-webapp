@@ -19,6 +19,10 @@ pnpm-debug.log*
 coverage/
 .nyc_output/
 
+# Deployment configs (may contain credentials)
+deploy/confs/*.conf
+deploy/deploy.conf
+
 # OS / editor / temp files
 .DS_Store
 Thumbs.db

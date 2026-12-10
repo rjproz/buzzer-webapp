@@ -130,7 +130,6 @@ fi
 echo "Starting $CONTAINER..."
 docker run -d \
   --name "$CONTAINER" \
-  --restart unless-stopped \
   --init \
   -p "${HOST_PORT}:${CONTAINER_PORT}" \
   -e HOST=0.0.0.0 \

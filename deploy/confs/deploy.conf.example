@@ -1,0 +1,35 @@
+# One config file per server. Every deploy/confs/*.conf is a deploy target, so you can have as
+# many as you need next to each other:
+#
+#   deploy/confs/prod.conf
+#   deploy/confs/staging.conf
+#   deploy/confs/eu.conf
+#
+# Copy this template for each server (configs are gitignored — they hold SSH credentials):
+#
+#   cp deploy/confs/deploy.conf.example deploy/confs/prod.conf
+#   cp deploy/confs/deploy.conf.example deploy/confs/staging.conf
+#
+# Then deploy:
+#
+#   sh deploy/deploy.sh              # build once, deploy to every *.conf
+#   sh deploy/deploy.sh prod         # only prod.conf
+#   sh deploy/deploy.sh prod eu      # selected servers
+#   sh deploy/deploy.sh -sb prod     # skip the build, only prod.conf
+#   sh deploy/deploy.sh --list       # show the available configs
+#
+# The token in `sh deploy/deploy.sh <token>` is the file name without `.conf`.
+
+# ---- SSH ----
+DEPLOY_USER=deploy
+DEPLOY_HOST=203.0.113.10
+DEPLOY_PORT=22
+DEPLOY_KEY=$HOME/.ssh/root_deploy   # empty = ssh-agent / default key
+
+# ---- Server directory (absolute path) ----
+REMOTE_DIR=/srv/root
+
+# ---- Optional (defaults shown) ----
+# SYNC_DIR=build                       # folder copied to REMOTE_DIR (contents)
+# RUN_CMD="sh run.sh"                  # executed in REMOTE_DIR after the sync
+# IGNORE_PATTERNS="ai_usage_log.jsonl *.log"   # rsync --exclude entries

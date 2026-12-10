@@ -209,7 +209,7 @@ Leading and trailing slashes are optional. The domain is detected from each requ
 1. changes into its own directory, so it works from anywhere;
 2. `docker load`s the bundled image;
 3. removes an existing `buzzer-app` container if present;
-4. starts a new detached container with `--restart unless-stopped` and returns immediately.
+4. starts a new detached container and returns immediately.
 
 ```bash
 HOST_PORT=8080 ./run.sh                 # publish on 8080 instead
