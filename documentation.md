@@ -51,52 +51,21 @@ sh run.sh
 
 ## Mounting under a subpath
 
-The domain is detected from each incoming request (`Host`, `X-Forwarded-Host`,
-`X-Forwarded-Proto`). You only configure the mount path.
+The app accepts no mount-path argument. Subpath hosting is configured in the
+reverse proxy, which sends:
 
-Use:
-
-```bash
-./run.sh -d /buzzerapp
+```nginx
+proxy_set_header X-Forwarded-Prefix /buzzerapp;
 ```
 
-or any of these equivalent forms:
+The server normalizes that prefix to `/buzzerapp/` and locks the injected
+`<base>`, canonical, Open Graph, and sitemap URLs to it. If no
+`X-Forwarded-Prefix` header is present, the path is derived from the request
+path (root hosting or an unrewritten prefix).
 
-```bash
-./run.sh -d buzzerapp
-./run.sh -d /buzzerapp/
-./run.sh -d buzzerapp/
-```
-
-All normalize to:
-
-```text
-/buzzerapp/
-```
-
-| Input | Normalized |
-| --- | --- |
-| `/buzzerapp` | `/buzzerapp/` |
-| `buzzerapp` | `/buzzerapp/` |
-| `/buzzerapp/` | `/buzzerapp/` |
-| `buzzerapp/` | `/buzzerapp/` |
-| `///buzzerapp//` | `/buzzerapp/` |
-| `/` | `/` |
-| omitted | auto-detect |
-
-Do **not** pass a domain:
-
-```bash
-# Rejected
-./run.sh -d hybriona.com/buzzerapp
-./run.sh -d https://hybriona.com/buzzerapp
-```
-
-The domain is always taken from the request, so the same container works on
+The domain is always detected from each incoming request (`Host`,
+`X-Forwarded-Host`, `X-Forwarded-Proto`), so the same container works on
 `hybriona.com`, a LAN IP, a tunnel, or any other hostname mapped to it.
-
-If the proxy strips the subpath before forwarding, `-d /buzzerapp` tells the
-server the external mount path. `Host` or `X-Forwarded-Host` supplies the domain.
 
 ## Help and options
 
@@ -105,28 +74,30 @@ server the external mount path. `Host` or `X-Forwarded-Host` supplies the domain
 ```
 
 ```text
-Usage: run.sh [-d PATH]
+Usage: run.sh
 
-  -d, --dir, --path PATH   Mount path only, e.g. /buzzerapp
-  -h, --help               Show this help
+  -h, --help   Show this help
 
 Environment:
   HOST_PORT       Host port to publish (default 6101)
   CONTAINER_PORT  Container port (default 6101)
   CONTAINER       Container name (default buzzer-app)
   IMAGE           Image tag (default buzzer-app:latest)
-  BASE_PATH       Mount path; same as -d
   ALLOWED_ORIGINS Optional comma-separated WebSocket origin allow-list
   ALLOW_ANY_ORIGIN Set to 1 to disable the same-origin WebSocket check
   WS_PATH         Optional WebSocket path restriction
+
+The domain is detected from each request. The external mount path is supplied
+by the reverse proxy with:
+
+  proxy_set_header X-Forwarded-Prefix /buzzerapp;
 ```
 
 Examples:
 
 ```bash
 HOST_PORT=8080 ./run.sh
-HOST_PORT=8080 ./run.sh -d /buzzerapp
-CONTAINER=buzzer-test HOST_PORT=6102 ./run.sh -d /buzzerapp
+CONTAINER=buzzer-test HOST_PORT=6102 ./run.sh
 ```
 
 ## Runtime configuration
@@ -135,7 +106,6 @@ CONTAINER=buzzer-test HOST_PORT=6102 ./run.sh -d /buzzerapp
 | --- | --- | --- |
 | `PORT` | `6101` | HTTP + WebSocket port inside the container |
 | `HOST` | `0.0.0.0` | Bind address |
-| `BASE_PATH` | *(auto)* | Mount path such as `/buzzerapp/` |
 | `WS_PATH` | *(any path)* | Optional WebSocket path restriction |
 | `ALLOWED_ORIGINS` | *(same-origin)* | Optional comma-separated origin allow-list |
 | `ALLOW_ANY_ORIGIN` | *(off)* | `1` disables the same-origin WebSocket check |
@@ -229,11 +199,27 @@ server {
 ### Subpath
 
 ```nginx
-location /buzzerapp/ {
-    proxy_pass http://127.0.0.1:6101/;
+location = /buzzerapp/ws {
+    proxy_pass http://127.0.0.1:6101/ws;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_read_timeout 3600s;
+}
+
+location = /buzzerapp {
+    proxy_pass http://127.0.0.1:6101/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Prefix /buzzerapp;
+}
+
+location ^~ /buzzerapp/ {
+    proxy_pass http://127.0.0.1:6101/;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-Host $host;
@@ -241,14 +227,9 @@ location /buzzerapp/ {
 }
 ```
 
-With the proxy stripping `/buzzerapp`, run the container with:
-
-```bash
-./run.sh -d /buzzerapp
-```
-
-This gives the server the external path so canonical/Open Graph/sitemap URLs
-are correct, and runtime assets use the same path.
+Run the container normally with `./run.sh`. `X-Forwarded-Prefix` gives the
+server the external path so canonical/Open Graph/sitemap URLs are correct and
+runtime assets use the same path.
 
 ### Caddy
 
@@ -280,7 +261,8 @@ The server renders `index.html` per request and injects:
 - Dynamic `robots.txt` and `sitemap.xml`
 
 The domain is always derived from the request. The mount path comes from
-`-d` / `BASE_PATH`, `X-Forwarded-Prefix`, or the request path.
+`X-Forwarded-Prefix` supplied by the proxy, or from the request path when the
+header is absent.
 
 If a proxy rewrites the host to an internal address, forward the real host:
 
@@ -293,10 +275,10 @@ proxy_set_header X-Forwarded-Proto $scheme;
 
 ### Assets fail under `/buzzerapp`
 
-- Use `./run.sh -d /buzzerapp`.
+- Ensure nginx sends `proxy_set_header X-Forwarded-Prefix /buzzerapp;` for the app locations.
 - Ensure the page URL ends with `/buzzerapp/`; the app normalizes it automatically.
-- The server injects a same-origin `<base>` element based on the request and mount path.
-- If a proxy strips the path, `-d /buzzerapp` restores the correct base path.
+- The server injects a same-origin `<base>` element based on the request and forwarded prefix.
+- If a proxy strips the path, `X-Forwarded-Prefix` restores the correct base path.
 
 ### `set -euo pipefail` fails on Ubuntu
 

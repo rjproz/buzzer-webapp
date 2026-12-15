@@ -236,16 +236,20 @@ test('SEO tags, canonical URLs, robots and sitemap are request-aware', async (t)
   }
 });
 
-test('BASE_PATH sets the mount path while the domain comes from the request', async (t) => {
-  const app = createApp({ basePath: 'buzzerapp' });
+test('X-Forwarded-Prefix sets the mount path while the domain comes from the request', async (t) => {
+  const app = createApp();
   const { port } = await app.listen({ host: '127.0.0.1', port: 0 });
   const base = `http://127.0.0.1:${port}`;
+  const prefixHeaders = {
+    Connection: 'close',
+    'X-Forwarded-Prefix': '/buzzerapp'
+  };
 
   t.after(async () => {
     await app.close();
   });
 
-  const page = await fetch(`${base}/`, { headers: { Connection: 'close' } });
+  const page = await fetch(`${base}/`, { headers: prefixHeaders });
   const html = await page.text();
   assert.equal(page.status, 200);
   assert.ok(html.includes(`rel="canonical" href="${base}/buzzerapp/"`));
@@ -261,16 +265,14 @@ test('BASE_PATH sets the mount path while the domain comes from the request', as
   const mountHtml = await mountPage.text();
   assert.ok(mountHtml.includes(`<base href="${base}/buzzerapp/">`));
 
-  const asset = await fetch(`${base}/buzzerapp/styles.css`, {
-    headers: { Connection: 'close' }
-  });
+  const asset = await fetch(`${base}/styles.css`, { headers: prefixHeaders });
   assert.equal(asset.status, 200);
   assert.match(asset.headers.get('content-type'), /text\/css/);
   await asset.text();
 
   const forwarded = await fetch(`${base}/`, {
     headers: {
-      Connection: 'close',
+      ...prefixHeaders,
       'X-Forwarded-Host': 'example.test',
       'X-Forwarded-Proto': 'https'
     }
@@ -280,9 +282,7 @@ test('BASE_PATH sets the mount path while the domain comes from the request', as
     forwardedHtml.includes('rel="canonical" href="https://example.test/buzzerapp/"')
   );
 
-  const sitemap = await fetch(`${base}/sitemap.xml`, {
-    headers: { Connection: 'close' }
-  });
+  const sitemap = await fetch(`${base}/sitemap.xml`, { headers: prefixHeaders });
   const sitemapText = await sitemap.text();
   assert.ok(sitemapText.includes(`<loc>${base}/buzzerapp/</loc>`));
 });

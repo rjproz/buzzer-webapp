@@ -32,4 +32,6 @@ REMOTE_DIR=/srv/root
 # ---- Optional (defaults shown) ----
 # SYNC_DIR=build                       # folder copied to REMOTE_DIR (contents)
 # RUN_CMD="sh run.sh"                  # executed in REMOTE_DIR after the sync
+#                                      # Buzzer takes no subpath args; set
+#                                      # proxy_set_header X-Forwarded-Prefix /buzzerapp; in nginx
 # IGNORE_PATTERNS="ai_usage_log.jsonl *.log"   # rsync --exclude entries

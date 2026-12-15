@@ -52,7 +52,9 @@ The deploy cannot verify any of this: it only sees the exit status of `RUN_CMD`.
 
 ## 3. Example
 
-The default `RUN_CMD` is `sh run.sh`, using the `build/run.sh` shipped inside `build/`:
+The default `RUN_CMD` is `sh run.sh`, using the `build/run.sh` shipped inside `build/`.
+For Buzzer, subpath hosting is configured with nginx `proxy_set_header X-Forwarded-Prefix /buzzerapp;`;
+the runner takes no mount-path arguments. Generic example:
 
 ```sh
 docker load -i gamebackend.tar          # unpack the image

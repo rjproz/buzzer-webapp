@@ -7,7 +7,7 @@ players join with that code, and everyone can see who is connected, reconnecting
 Buzz order is ranked by the moment each player actually tapped — normalised to the server
 clock and shown in each player's local timezone.
 
-For deployment, `-d` usage, reverse proxies and troubleshooting, see
+For deployment, subpath proxy setup, troubleshooting, and the full guide, see
 [documentation.md](documentation.md).
 
 ## Features
@@ -142,13 +142,13 @@ The server renders `index.html` with request-aware SEO tags:
 - 1200×630 `og-image.png` social preview.
 - `WebApplication` JSON-LD with a per-request CSP nonce.
 - Canonical, `og:url`, and image URLs derived from the actual request host and base path.
-- `X-Forwarded-Prefix` support for subpath proxies.
+- `X-Forwarded-Prefix` from the reverse proxy determines the subpath.
 - `robots.txt` and `sitemap.xml` generated per request.
 - Invite URLs with `?code=` are marked `noindex, nofollow` and disallowed in `robots.txt`.
 - SVG/PNG favicons, Apple touch icon, web manifest, and Windows browser config.
 
-If the proxy strips the subpath, run with `-d /buzzerapp` or set
-`X-Forwarded-Prefix`. The domain is always derived from the request.
+If the proxy strips the subpath, send `X-Forwarded-Prefix: /buzzerapp` from
+nginx. The domain is always derived from the request.
 
 ## Configuration
 
@@ -156,7 +156,6 @@ If the proxy strips the subpath, run with `-d /buzzerapp` or set
 | --- | --- | --- |
 | `PORT` | `6101` | HTTP + WebSocket port inside the container/process |
 | `HOST` | `0.0.0.0` | Bind address |
-| `BASE_PATH` | *(auto)* | Mount path such as `/buzzerapp/`; domain is auto-detected |
 | `WS_PATH` | *(any path)* | Optional WebSocket path restriction |
 | `ALLOWED_ORIGINS` | *(same-origin)* | Optional comma-separated origin allow-list |
 | `ALLOW_ANY_ORIGIN` | *(off)* | Set to `1` to disable the same-origin WebSocket check |
@@ -196,13 +195,9 @@ cd build
 ./run.sh
 ```
 
-For a subpath such as `https://example.com/buzzerapp`:
-
-```bash
-./run.sh -d /buzzerapp
-```
-
-Leading and trailing slashes are optional. The domain is detected from each request.
+For a subpath such as `https://example.com/buzzerapp`, configure nginx with
+`proxy_set_header X-Forwarded-Prefix /buzzerapp;` and run `./run.sh` normally.
+The domain is detected from each request.
 
 `run.sh`:
 
@@ -213,7 +208,6 @@ Leading and trailing slashes are optional. The domain is detected from each requ
 
 ```bash
 HOST_PORT=8080 ./run.sh                 # publish on 8080 instead
-./run.sh -d /buzzerapp                  # mounted under /buzzerapp
 ./run.sh                                # default: http://<host>:6101
 ```
 
@@ -261,20 +255,31 @@ buzzer.example.com {
 }
 ```
 
-Subpath hosting also works. For example, run the container with:
-
-```bash
-./run.sh -d /buzzerapp
-```
-
-and proxy `/buzzerapp/` to the app root:
+Subpath hosting also works. Run the container normally with `./run.sh`, and configure nginx
+to proxy `/buzzerapp/` to the app root while forwarding the external prefix:
 
 ```nginx
-location /buzzerapp/ {
-    proxy_pass http://127.0.0.1:6101/;
+location = /buzzerapp/ws {
+    proxy_pass http://127.0.0.1:6101/ws;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_read_timeout 3600s;
+}
+
+location = /buzzerapp {
+    proxy_pass http://127.0.0.1:6101/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Prefix /buzzerapp;
+}
+
+location ^~ /buzzerapp/ {
+    proxy_pass http://127.0.0.1:6101/;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-Host $host;
@@ -288,8 +293,8 @@ Invite links are generated from the browser's current URL, so they automatically
 subpath or tunnel hostname.
 
 For canonical, Open Graph, and sitemap URLs, the server derives the domain from
-`X-Forwarded-Host` or `Host`, and the mount path from `-d` / `BASE_PATH`, `X-Forwarded-Prefix`,
-or the request path. `-d /buzzerapp` is recommended when the proxy strips the subpath.
+`Host`, `X-Forwarded-Host`, and `X-Forwarded-Proto`, and the mount path from
+`X-Forwarded-Prefix` (or from the request path when the header is absent).
 
 By default the server rejects WebSocket handshakes whose `Origin` does not match the request
 `Host` (or `X-Forwarded-Host`). This prevents cross-site WebSocket hijacking while still

@@ -22,14 +22,15 @@ node --test --test-name-pattern "new round clears" test/rooms.test.js
 # from repo root
 ./build.sh                # linux/amd64 image -> build/{tar.gz,run.sh,documentation.md,IMAGE_TAG}
 ./build/run.sh            # POSIX sh; loads image, removes old container, runs detached
-./build/run.sh -d /buzzerapp   # subpath mount; path only, never a domain
 ```
 
 - `build.sh` needs Docker; it uses buildx when available and falls back to `docker build` + `save`. `run.sh` is copied from `scripts/run.sh` and must stay POSIX `/bin/sh`.
 - To test without touching a running `buzzer-app` container:
   ```bash
-  CONTAINER=buzzer-app-test HOST_PORT=6102 ./build/run.sh -d /buzzerapp
+  CONTAINER=buzzer-app-test HOST_PORT=6102 ./build/run.sh
   ```
+- Subpath hosting is provided by the reverse proxy with
+  `proxy_set_header X-Forwarded-Prefix /buzzerapp;`. `run.sh` takes no mount-path arguments.
 - Health check: `curl http://127.0.0.1:6101/healthz`.
 
 ## Architecture
@@ -51,7 +52,7 @@ node --test --test-name-pattern "new round clears" test/rooms.test.js
 - **Round semantics**: `newRound()` clears buzzes, increments `roundId`, and **locks**. `unlock()` only unlocks; `lock()` only locks. There is no “Clear standings” action. Do not add auto-lock after the first buzz.
 - **`roundId` is an invisible fence**: it rejects stale buzzes and resets the client; it is not displayed. Do not remove it or add a round counter to the UI.
 - **Cleanup is host-absence only**: host absent > `HOST_GRACE_MS` (30 min) deletes the room even if players are connected. Player seats expire after `PLAYER_GRACE_MS` (5 min). There is no all-empty room TTL.
-- **Host/URI independence**: domain comes from `Host` / `X-Forwarded-Host`; mount path comes from `BASE_PATH`, `X-Forwarded-Prefix`, or request path. `-d` is path-only and rejects domains. Do not hardcode a domain or reintroduce `PUBLIC_URL`.
+- **Host/URI independence**: domain comes from `Host` / `X-Forwarded-Host`; mount path comes from `X-Forwarded-Prefix` set by the reverse proxy (or the request path when no proxy prefix is present). Do not add mount-path arguments or environment options, hardcode a domain, or reintroduce `PUBLIC_URL`.
 - **Port 6101** is the default in server, Dockerfile, runner, docs, and examples. Change all of them together.
 - **CSP**: `script-src 'self'` plus a per-request nonce; `base-uri 'self'`. Keep the inline JSON-LD and base-normalizer nonce in sync with the header.
 - **UI shape**: room bar is at the bottom; session code appears in the top nav; RTT/ping is not displayed; combined “Players & buzz order” list puts buzzed players first in server rank order, then waiting players. Buzzed vs waiting rows use distinct styling. Screen wake lock is requested only while in a session and visible.

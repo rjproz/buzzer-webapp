@@ -6,89 +6,40 @@ cd "$(dirname "$0")"
 
 usage() {
   cat <<'EOF'
-Usage: run.sh [-d PATH]
+Usage: run.sh
 
-  -d, --dir, --path PATH   Mount path only, e.g. /buzzerapp
-  -h, --help               Show this help
+  -h, --help   Show this help
 
 Environment:
   HOST_PORT       Host port to publish (default 6101)
   CONTAINER_PORT  Container port (default 6101)
   CONTAINER       Container name (default buzzer-app)
   IMAGE           Image tag (default buzzer-app:latest)
-  BASE_PATH       Mount path; same as -d
   ALLOWED_ORIGINS Optional comma-separated WebSocket origin allow-list
   ALLOW_ANY_ORIGIN Set to 1 to disable the same-origin WebSocket check
   WS_PATH         Optional WebSocket path restriction
 
-The domain is detected automatically from each request. Do not pass a domain
-to -d; use only the mount path.
+The domain is detected from each request. The external mount path is supplied
+by the reverse proxy with:
+
+  proxy_set_header X-Forwarded-Prefix /buzzerapp;
 EOF
 }
 
-BASE_PATH="${BASE_PATH:-}"
-
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -d|--dir|--path)
-      if [ "$#" -lt 2 ]; then
-        echo "Error: $1 requires a mount path." >&2
-        exit 1
-      fi
-      BASE_PATH="$2"
-      shift 2
-      ;;
-    -d=*|--dir=*|--path=*)
-      BASE_PATH="${1#*=}"
-      shift
-      ;;
     -h|--help)
       usage
       exit 0
       ;;
     *)
-      echo "Error: unknown option: $1" >&2
+      echo "Error: run.sh takes no arguments." >&2
+      echo "Configure the mount path in nginx with X-Forwarded-Prefix." >&2
       usage >&2
       exit 1
       ;;
   esac
 done
-
-case "$BASE_PATH" in
-  *"://"*)
-    echo "Error: -d takes a mount path only, not a domain." >&2
-    echo "Use: ./run.sh -d /buzzerapp" >&2
-    echo "The domain is detected from the request automatically." >&2
-    exit 1
-    ;;
-  *"?"*|*"#"*)
-    echo "Error: the mount path must not contain a query string or hash." >&2
-    exit 1
-    ;;
-esac
-
-case "$BASE_PATH" in
-  -*)
-    echo "Error: the mount path must not start with '-'." >&2
-    exit 1
-    ;;
-  /*|'') ;;
-  *.*)
-    echo "Error: -d takes a mount path only, not a domain." >&2
-    echo "Use: ./run.sh -d /buzzerapp" >&2
-    echo "The domain is detected from the request automatically." >&2
-    exit 1
-    ;;
-esac
-
-if [ -n "$BASE_PATH" ]; then
-  BASE_PATH=$(printf '%s' "$BASE_PATH" | sed -e 's:^/*::' -e 's:/*$::' -e 's://*:/:g')
-  if [ -n "$BASE_PATH" ]; then
-    BASE_PATH="/${BASE_PATH}/"
-  else
-    BASE_PATH="/"
-  fi
-fi
 
 IMAGE="${IMAGE:-buzzer-app:latest}"
 CONTAINER="${CONTAINER:-buzzer-app}"
@@ -137,17 +88,14 @@ docker run -d \
   -e ALLOWED_ORIGINS="${ALLOWED_ORIGINS:-}" \
   -e ALLOW_ANY_ORIGIN="${ALLOW_ANY_ORIGIN:-0}" \
   -e WS_PATH="${WS_PATH:-}" \
-  -e BASE_PATH="${BASE_PATH:-}" \
   --log-opt max-size=10m \
   --log-opt max-file=3 \
   "$IMAGE" >/dev/null
-
-ACCESS_PATH="${BASE_PATH:-/}"
 
 echo
 echo "Container started (detached)."
 docker ps --filter "name=^/${CONTAINER}$" --format '  Status: {{.Status}}  Ports: {{.Ports}}'
 echo
-echo "Open http://localhost:${HOST_PORT}${ACCESS_PATH} on this machine,"
-echo "or http://<this-host-ip>:${HOST_PORT}${ACCESS_PATH} from another device."
-echo "The domain is detected from each request; only the mount path is configured."
+echo "Open http://localhost:${HOST_PORT}/ on this machine,"
+echo "or http://<this-host-ip>:${HOST_PORT}/ from another device."
+echo "The public mount path comes from X-Forwarded-Prefix; the domain comes from the request."

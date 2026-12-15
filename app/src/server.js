@@ -124,25 +124,23 @@ function requestOrigin(req) {
 
 /**
  * Build the externally visible base URL for SEO tags and assets. The domain
- * comes from the request; the base path comes from BASE_PATH, X-Forwarded-
- * Prefix, or the request path, in that order.
+ * comes from the request; the base path comes from X-Forwarded-Prefix when a
+ * reverse proxy supplies it, otherwise from the request path.
  */
-function baseUrlForRequest(req, pathname, configuredBasePath = null) {
+function baseUrlForRequest(req, pathname) {
   const origin = requestOrigin(req);
-  let basePath = configuredBasePath;
-  let locked = Boolean(configuredBasePath);
+  let basePath = null;
+  let locked = false;
 
-  if (!basePath) {
-    const forwardedPrefix = String(req.headers['x-forwarded-prefix'] || '')
-      .split(',')[0]
-      .trim();
+  const forwardedPrefix = String(req.headers['x-forwarded-prefix'] || '')
+    .split(',')[0]
+    .trim();
 
-    if (forwardedPrefix) {
-      const normalizedPrefix = normalizeBasePath(forwardedPrefix);
-      if (normalizedPrefix) {
-        basePath = normalizedPrefix;
-        locked = true;
-      }
+  if (forwardedPrefix) {
+    const normalizedPrefix = normalizeBasePath(forwardedPrefix);
+    if (normalizedPrefix) {
+      basePath = normalizedPrefix;
+      locked = true;
     }
   }
 
@@ -156,7 +154,7 @@ function baseUrlForRequest(req, pathname, configuredBasePath = null) {
   };
 }
 
-function serveIndex(req, res, pathname, template, configuredBasePath) {
+function serveIndex(req, res, pathname, template) {
   if (!template) {
     res.writeHead(500, {
       ...securityHeaders(),
@@ -166,7 +164,7 @@ function serveIndex(req, res, pathname, template, configuredBasePath) {
     return;
   }
 
-  const base = baseUrlForRequest(req, pathname, configuredBasePath);
+  const base = baseUrlForRequest(req, pathname);
   const siteUrl = base.siteUrl;
   const nonce = crypto.randomBytes(16).toString('base64url');
 
@@ -201,8 +199,8 @@ function serveIndex(req, res, pathname, template, configuredBasePath) {
   res.end(req.method === 'HEAD' ? undefined : html);
 }
 
-function serveRobots(req, res, pathname, configuredBasePath) {
-  const siteUrl = baseUrlForRequest(req, pathname, configuredBasePath).siteUrl;
+function serveRobots(req, res, pathname) {
+  const siteUrl = baseUrlForRequest(req, pathname).siteUrl;
   const body = `User-agent: *
 Allow: /
 Disallow: /*?code=
@@ -219,8 +217,8 @@ Sitemap: ${siteUrl}sitemap.xml
   res.end(req.method === 'HEAD' ? undefined : body);
 }
 
-function serveSitemap(req, res, pathname, configuredBasePath) {
-  const siteUrl = baseUrlForRequest(req, pathname, configuredBasePath).siteUrl;
+function serveSitemap(req, res, pathname) {
+  const siteUrl = baseUrlForRequest(req, pathname).siteUrl;
   const body = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
@@ -415,13 +413,9 @@ function originAllowed(req, origin, allowedOrigins) {
   }
 }
 
-export function createApp({ publicDir = DEFAULT_PUBLIC_DIR, basePath = process.env.BASE_PATH } = {}) {
+export function createApp({ publicDir = DEFAULT_PUBLIC_DIR } = {}) {
   const store = new RoomStore();
   const joinAttempts = new Map();
-  const configuredBasePath = normalizeBasePath(basePath);
-  if (basePath && !configuredBasePath) {
-    console.warn('Ignoring invalid BASE_PATH; expected a path such as /buzzerapp');
-  }
   let indexTemplate = '';
   try {
     indexTemplate = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
@@ -477,11 +471,11 @@ export function createApp({ publicDir = DEFAULT_PUBLIC_DIR, basePath = process.e
 
     const baseName = path.posix.basename(pathname);
     if (baseName === 'robots.txt') {
-      serveRobots(req, res, pathname, configuredBasePath);
+      serveRobots(req, res, pathname);
       return;
     }
     if (baseName === 'sitemap.xml') {
-      serveSitemap(req, res, pathname, configuredBasePath);
+      serveSitemap(req, res, pathname);
       return;
     }
 
@@ -504,7 +498,7 @@ export function createApp({ publicDir = DEFAULT_PUBLIC_DIR, basePath = process.e
     }
 
     if (path.extname(file).toLowerCase() === '.html') {
-      serveIndex(req, res, pathname, indexTemplate, configuredBasePath);
+      serveIndex(req, res, pathname, indexTemplate);
       return;
     }
 
