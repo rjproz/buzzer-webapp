@@ -36,10 +36,11 @@ if docker buildx version >/dev/null 2>&1; then
     -t "${IMAGE}:${TAG}" \
     -t "${IMAGE}:latest" \
     --output "type=docker,dest=${ARCHIVE}" \
-    app
+    -f "$PWD/app/Dockerfile" \
+    "$PWD"
 else
   echo "buildx not available; falling back to docker build + save."
-  docker build --platform "$PLATFORM" -t "${IMAGE}:${TAG}" -t "${IMAGE}:latest" app
+  docker build --platform "$PLATFORM" -t "${IMAGE}:${TAG}" -t "${IMAGE}:latest" -f "$PWD/app/Dockerfile" "$PWD"
   docker save "${IMAGE}:${TAG}" "${IMAGE}:latest" -o "$ARCHIVE"
 fi
 

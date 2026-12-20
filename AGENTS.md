@@ -2,20 +2,19 @@
 
 ## What this is
 
-- Single-process Node.js ESM app: HTTP + raw WebSockets (`ws`) on one port, no database, no bundler. Runtime dependency is only `ws`; the frontend is dependency-free vanilla JS/CSS. Supported Node is `>=20`; the Docker image uses `node:22-alpine`.
-- All runtime code is in `app/`; root scripts build/deploy it.
+- Single-process Rust app (`axum` + `tokio-tungstenite`): HTTP + WebSockets on one port, no database, no bundler. The frontend (`app/public/`) is dependency-free vanilla JS/CSS and is shipped unchanged. The production image is built entirely from the Rust crate at the repo root; there is no Node.js runtime in the image.
+- Rust runtime code is in `src/` (`main.rs` = HTTP/static/WS, `rooms.rs` = rooms + clock math). `app/src/*.js` is the legacy Node reference, kept for parity checks only. `app/public/` is the frontend served by the Rust server. Root scripts build/deploy it. See `RUST_PORT.md`.
 - Room state is in memory. A server restart loses all sessions. It is deliberately single-instance; do not add multi-replica guidance without sticky sessions + shared state.
 
 ## Commands
 
 ```bash
-cd app
-npm install
-npm start                 # 0.0.0.0:6101
-npm test                  # node --test, no Docker needed
-node --test test/rooms.test.js
-node --test test/e2e.test.js
-node --test --test-name-pattern "new round clears" test/rooms.test.js
+cargo build --release
+PUBLIC_DIR="$PWD/app/public" HOST=0.0.0.0 PORT=6101 ./target/release/buzzer-app
+
+# Legacy Node reference (not shipped):
+cd app && npm install && npm start   # 0.0.0.0:6101
+npm test                             # node --test against the Node reference
 ```
 
 ```bash
@@ -35,9 +34,9 @@ node --test --test-name-pattern "new round clears" test/rooms.test.js
 
 ## Architecture
 
-- `app/src/server.js` — HTTP/static serving, dynamic `index.html` rendering, cookies, WebSocket protocol, CSP nonce, health, graceful shutdown. `createApp()` is exported for tests; it only listens when run as main. It reads `index.html` at startup, so restart after editing the template.
-- `app/src/rooms.js` — `Room`/`RoomStore`, cookie identity, presence, rounds, ranking, cleanup. No persistence.
-- `app/src/time.js` — NTP-style clock offset and strict local-click correction.
+- `src/main.rs` — HTTP/static serving, dynamic `index.html` rendering, cookies, WebSocket protocol, CSP nonce, health, graceful shutdown. It reads `app/public/index.html` at startup, so restart after editing the template. Env: `HOST`, `PORT`, `PUBLIC_DIR`, `ALLOWED_ORIGINS`, `ALLOW_ANY_ORIGIN`, `WS_PATH`.
+- `src/rooms.rs` — `Room`/`RoomStore`, cookie identity, presence, rounds, ranking, cleanup, NTP-style clock offset (`time.js` merged here). No persistence.
+- Legacy reference: `app/src/server.js`, `app/src/rooms.js`, `app/src/time.js`.
 - `app/public/app.js` — vanilla client: reconnect, clock-sync gating, buzz capture, combined players/rank list, wake lock, dialogs.
 - `app/public/index.html` — **template**, not a static page. The server replaces `__SITE_URL__`, `__SITE_URL_JSON__`, `__BASE_HREF__`, `__BASE_LOCKED__`, `__CSP_NONCE__`, `__ROBOTS_CONTENT__` per request. Do not hardcode/remove these placeholders or bypass the server for HTML.
 - WebSocket origin check defaults to same-origin, comparing `Origin` to `Host`/`X-Forwarded-Host`. Tests send no `Origin`. Use `ALLOWED_ORIGINS`/`ALLOW_ANY_ORIGIN` only for trusted deployments.

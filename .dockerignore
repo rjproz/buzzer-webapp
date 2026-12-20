@@ -1,0 +1,7 @@
+target/
+build/
+.git/
+app/node_modules/
+*.tar
+*.tar.gz
+.DS_Store
