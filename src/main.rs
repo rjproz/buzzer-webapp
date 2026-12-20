@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State as AxumState};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::serve::ListenerExt;
 use axum::Router;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
@@ -18,9 +19,10 @@ use rand::Rng;
 use serde_json::{Map, Value};
 use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::WebSocketStream;
 
 use rooms::*;
@@ -59,19 +61,6 @@ pub fn random_int(min: i64, max: i64) -> i64 {
         return min;
     }
     rand::thread_rng().gen_range(min..max)
-}
-
-fn random_uuid() -> String {
-    let b = random_bytes(16);
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
 }
 
 // ---- HTML / URL helpers ---------------------------------------------------
@@ -172,7 +161,7 @@ fn pathname_of(request_url: &str) -> Option<String> {
         None => raw,
     };
     // Absolute-form request target.
-    let mut owned_path: Option<String> = None;
+    let owned_path: String;
     let mut path_str = path_part;
     if let Some(rest) = path_part
         .strip_prefix("http://")
@@ -184,19 +173,17 @@ fn pathname_of(request_url: &str) -> Option<String> {
         };
         path_str = p;
     } else if let Some(rest) = path_part.strip_prefix("//") {
-        let p = match rest.find('/') {
+        path_str = match rest.find('/') {
             Some(i) => &rest[i..],
             None => "/",
         };
-        owned_path = Some(p.to_string());
-        path_str = owned_path.as_deref().unwrap_or("/");
     }
     if !path_str.starts_with('/') {
         if path_str.is_empty() {
             path_str = "/";
         } else {
-            owned_path = Some(format!("/{path_str}"));
-            path_str = owned_path.as_deref().unwrap_or("/");
+            owned_path = format!("/{path_str}");
+            path_str = &owned_path;
         }
     }
     // Resolve dot segments (WHATWG URL).
@@ -243,14 +230,14 @@ fn posix_normalize(input: &str) -> String {
 }
 
 /// `path.extname` for POSIX paths.
-fn extname(p: &str) -> String {
+fn extname(p: &str) -> &str {
     let base = p.rsplit('/').next().unwrap_or(p);
     if base == "." || base == ".." {
-        return String::new();
+        return "";
     }
     match base.rfind('.') {
-        Some(0) | None => String::new(),
-        Some(idx) => base[idx..].to_string(),
+        Some(0) | None => "",
+        Some(idx) => &base[idx..],
     }
 }
 
@@ -399,7 +386,6 @@ fn request_origin(headers: &HeaderMap) -> String {
 }
 
 struct BaseUrl {
-    base_path: String,
     locked: bool,
 }
 
@@ -416,35 +402,35 @@ fn base_url_for_request(headers: &HeaderMap, pathname: &str) -> (String, BaseUrl
     }
     let base_path = base_path.unwrap_or_else(|| base_path_from_pathname(pathname));
     let site_url = format!("{origin}{base_path}");
-    (site_url, BaseUrl { base_path, locked })
+    (site_url, BaseUrl { locked })
 }
 
 // ---- Cookies --------------------------------------------------------------
 
-fn parse_cookies(header: &str) -> HashMap<String, String> {
-    let mut cookies = HashMap::new();
+fn cookie_value(header: &str, name: &str) -> Option<String> {
     if header.is_empty() {
-        return cookies;
+        return None;
     }
+    let mut found: Option<String> = None;
     for part in header.split(';') {
         let sep = match part.find('=') {
             Some(i) => i,
             None => continue,
         };
-        let key = part[..sep].trim().to_string();
+        let key = part[..sep].trim();
+        if key != name {
+            continue;
+        }
         let raw_val = part[sep + 1..].trim();
-        let value = percent_decode_lossy(raw_val);
-        // try decodeURIComponent; on failure keep raw
+        // Last matching cookie wins. Try decodeURIComponent; on failure keep raw.
         let value = if raw_val.contains('%') {
             percent_decode_strict(raw_val).unwrap_or_else(|| raw_val.to_string())
         } else {
-            value
+            raw_val.to_string()
         };
-        if !key.is_empty() {
-            cookies.insert(key, value);
-        }
+        found = Some(value);
     }
-    cookies
+    found
 }
 
 fn is_valid_client_id(value: &str) -> bool {
@@ -456,10 +442,9 @@ fn is_valid_client_id(value: &str) -> bool {
 }
 
 fn client_id_from_headers(headers: &HeaderMap) -> Option<String> {
-    let cookies = parse_cookies(header_str(headers, "cookie"));
-    let value = cookies.get(COOKIE_NAME)?;
-    if is_valid_client_id(value) {
-        Some(value.clone())
+    let value = cookie_value(header_str(headers, "cookie"), COOKIE_NAME)?;
+    if is_valid_client_id(&value) {
+        Some(value)
     } else {
         None
     }
@@ -479,7 +464,7 @@ fn cookie_for(headers: &HeaderMap, client_id: &str) -> String {
 fn resp(
     status: StatusCode,
     headers: Vec<(&str, String)>,
-    body: Vec<u8>,
+    body: Bytes,
     head_only: bool,
     explicit_length: bool,
 ) -> Response {
@@ -504,11 +489,10 @@ fn with_security(nonce: Option<&str>, extra: Vec<(&'static str, String)>) -> Vec
 
 // ---- Static file resolution ----------------------------------------------
 
-fn is_regular_file(path: &Path) -> bool {
-    std::fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
-}
-
-fn resolve_static_file(public_dir: &Path, pathname: &str) -> Option<PathBuf> {
+async fn resolve_static_file(
+    public_dir: &Path,
+    pathname: &str,
+) -> Option<(PathBuf, std::fs::Metadata)> {
     let normalized = if pathname == "/" {
         "/index.html".to_string()
     } else {
@@ -525,39 +509,47 @@ fn resolve_static_file(public_dir: &Path, pathname: &str) -> Option<PathBuf> {
         if file == public_dir {
             continue;
         }
-        if let Ok(meta) = std::fs::metadata(&file) {
+        if let Ok(meta) = tokio::fs::metadata(&file).await {
             if meta.is_file() {
-                return Some(file);
+                return Some((file, meta));
             }
         }
     }
     if extname(&normalized).is_empty() {
         let index = public_dir.join("index.html");
-        if is_regular_file(&index) {
-            return Some(index);
+        if let Ok(meta) = tokio::fs::metadata(&index).await {
+            if meta.is_file() {
+                return Some((index, meta));
+            }
         }
     }
     None
 }
 
 fn mime_for(file: &Path) -> &'static str {
-    let ext = file
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "html" => "text/html; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "js" | "mjs" => "text/javascript; charset=utf-8",
-        "json" => "application/json; charset=utf-8",
-        "webmanifest" => "application/manifest+json; charset=utf-8",
-        "xml" => "application/xml; charset=utf-8",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "ico" => "image/x-icon",
-        "txt" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
+    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ext.eq_ignore_ascii_case("html") {
+        "text/html; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("css") {
+        "text/css; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("js") || ext.eq_ignore_ascii_case("mjs") {
+        "text/javascript; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("json") {
+        "application/json; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("webmanifest") {
+        "application/manifest+json; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("xml") {
+        "application/xml; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("svg") {
+        "image/svg+xml"
+    } else if ext.eq_ignore_ascii_case("png") {
+        "image/png"
+    } else if ext.eq_ignore_ascii_case("ico") {
+        "image/x-icon"
+    } else if ext.eq_ignore_ascii_case("txt") {
+        "text/plain; charset=utf-8"
+    } else {
+        "application/octet-stream"
     }
 }
 
@@ -579,7 +571,6 @@ impl Role {
 }
 
 struct Meta {
-    id: String,
     ip: String,
     client_id: String,
     role: Option<Role>,
@@ -599,7 +590,6 @@ struct Meta {
 impl Meta {
     fn new(ip: String, client_id: String) -> Self {
         Meta {
-            id: random_uuid(),
             ip,
             client_id,
             role: None,
@@ -619,7 +609,7 @@ impl Meta {
 }
 
 enum OutMsg {
-    Text(String),
+    Text(Utf8Bytes),
     Ping,
     Close(u16, String),
     Terminate,
@@ -640,25 +630,41 @@ struct State {
     conns: HashMap<u64, Conn>,
     join_attempts: HashMap<String, RateEntry>,
     next_conn_id: u64,
-    index_template: String,
-    public_dir: PathBuf,
-    allowed_origins: Vec<String>,
-    allow_any_origin: bool,
-    ws_path: String,
 }
 
 type Shared = Arc<Mutex<State>>;
 
+struct CachedStatic {
+    modified: Option<SystemTime>,
+    len: u64,
+    data: Bytes,
+}
+
+/// Immutable per-process config plus the static-file cache. Kept outside the
+/// room-state mutex so HTTP requests and WebSocket upgrades never contend on it.
+#[derive(Clone)]
+struct AppCtx {
+    shared: Shared,
+    public_dir: Arc<PathBuf>,
+    index_template: Arc<str>,
+    allowed_origins: Arc<[String]>,
+    allow_any_origin: bool,
+    ws_path: Arc<str>,
+    static_cache: Arc<Mutex<HashMap<PathBuf, CachedStatic>>>,
+}
+
+const STATIC_CACHE_MAX_ENTRIES: usize = 256;
+
 impl State {
     fn send_value(&self, conn_id: u64, payload: &Value) {
         if let Some(conn) = self.conns.get(&conn_id) {
-            let _ = conn.tx.send(OutMsg::Text(payload.to_string()));
+            let _ = conn.tx.send(OutMsg::Text(payload.to_string().into()));
         }
     }
 
-    fn send_raw(&self, conn_id: u64, raw: &str) {
+    fn send_raw(&self, conn_id: u64, raw: &Utf8Bytes) {
         if let Some(conn) = self.conns.get(&conn_id) {
-            let _ = conn.tx.send(OutMsg::Text(raw.to_string()));
+            let _ = conn.tx.send(OutMsg::Text(raw.clone()));
         }
     }
 
@@ -681,7 +687,7 @@ impl State {
                 obj.insert(k, v);
             }
         }
-        let raw = Value::Object(obj).to_string();
+        let raw: Utf8Bytes = Value::Object(obj).to_string().into();
         let targets: Vec<u64> = self
             .conns
             .iter()
@@ -733,7 +739,7 @@ impl State {
         obj.insert("type".into(), Value::String("timesync".into()));
         obj.insert("id".into(), Value::String(id));
         obj.insert("t1".into(), Value::from(now));
-        let _ = conn.tx.send(OutMsg::Text(Value::Object(obj).to_string()));
+        let _ = conn.tx.send(OutMsg::Text(Value::Object(obj).to_string().into()));
     }
 
     fn supersede(&mut self, room_code: &str, role: Role, player_id: Option<&str>, keep: u64) {
@@ -748,17 +754,24 @@ impl State {
             })
             .map(|(id, _)| *id)
             .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let payload: Utf8Bytes = {
+            let mut obj = Map::new();
+            obj.insert("type".into(), Value::String("superseded".into()));
+            obj.insert(
+                "message".into(),
+                Value::String("This session was opened in another tab or device.".into()),
+            );
+            Value::Object(obj).to_string().into()
+        };
+        let reason = "superseded";
         for id in targets {
             if let Some(conn) = self.conns.get_mut(&id) {
                 conn.meta.superseded = true;
-                let mut obj = Map::new();
-                obj.insert("type".into(), Value::String("superseded".into()));
-                obj.insert(
-                    "message".into(),
-                    Value::String("This session was opened in another tab or device.".into()),
-                );
-                let _ = conn.tx.send(OutMsg::Text(Value::Object(obj).to_string()));
-                let _ = conn.tx.send(OutMsg::Close(4001, "superseded".into()));
+                let _ = conn.tx.send(OutMsg::Text(payload.clone()));
+                let _ = conn.tx.send(OutMsg::Close(4001, reason.into()));
             }
         }
     }
@@ -768,13 +781,17 @@ impl State {
         let key = self
             .conns
             .get(&conn_id)
-            .map(|c| c.meta.ip.clone())
+            .map(|c| c.meta.ip.as_str())
             .filter(|ip| !ip.is_empty())
-            .unwrap_or_else(|| "unknown".to_string());
-        let entry = self.join_attempts.entry(key).or_insert(RateEntry {
-            count: 0,
-            reset: now + 60_000,
-        });
+            .unwrap_or("unknown");
+        let entry = if let Some(entry) = self.join_attempts.get_mut(key) {
+            entry
+        } else {
+            self.join_attempts.entry(key.to_string()).or_insert(RateEntry {
+                count: 0,
+                reset: now + 60_000,
+            })
+        };
         if now > entry.reset {
             entry.count = 0;
             entry.reset = now + 60_000;
@@ -1052,8 +1069,9 @@ impl State {
             return Ok(());
         }
         let tz = match message.get("tz").and_then(|v| v.as_str()) {
-            Some(s) => s.chars().take(64).collect::<String>(),
-            None => "UTC".to_string(),
+            Some(s) if s.len() <= 64 => std::borrow::Cow::Borrowed(s),
+            Some(s) => std::borrow::Cow::Owned(s.chars().take(64).collect()),
+            None => std::borrow::Cow::Borrowed("UTC"),
         };
         let click_at = js_number(message.get("clickAt"));
         let round_id = message.get("roundId").map(|v| js_number(Some(v)));
@@ -1147,22 +1165,27 @@ impl State {
                     })
                     .map(|(id, _)| *id)
                     .collect();
-                for id in targets {
-                    if let Some(conn) = self.conns.get_mut(&id) {
-                        conn.meta.kicked = true;
+                if !targets.is_empty() {
+                    let payload: Utf8Bytes = {
                         let mut obj = Map::new();
                         obj.insert("type".into(), Value::String("kicked".into()));
                         obj.insert(
                             "message".into(),
                             Value::String("The host removed you from the session.".into()),
                         );
-                        let _ = conn.tx.send(OutMsg::Text(Value::Object(obj).to_string()));
-                        let _ = conn.tx.send(OutMsg::Close(4002, "kicked".into()));
+                        Value::Object(obj).to_string().into()
+                    };
+                    for id in targets {
+                        if let Some(conn) = self.conns.get_mut(&id) {
+                            conn.meta.kicked = true;
+                            let _ = conn.tx.send(OutMsg::Text(payload.clone()));
+                            let _ = conn.tx.send(OutMsg::Close(4002, "kicked".into()));
+                        }
                     }
                 }
             }
             "end" => {
-                let raw = "{\"type\":\"ended\",\"reason\":\"host-ended\"}";
+                let raw = Utf8Bytes::from_static("{\"type\":\"ended\",\"reason\":\"host-ended\"}");
                 let targets: Vec<u64> = self
                     .conns
                     .iter()
@@ -1170,7 +1193,7 @@ impl State {
                     .map(|(id, _)| *id)
                     .collect();
                 for id in targets {
-                    self.send_raw(id, raw);
+                    self.send_raw(id, &raw);
                     self.close_conn(id, 4003, "session ended");
                 }
                 self.store.delete(&code);
@@ -1210,7 +1233,7 @@ impl State {
                 Some(c) => c,
                 None => return,
             };
-            conn.meta.samples = add_clock_sample(&conn.meta.samples, sample);
+            add_clock_sample(&mut conn.meta.samples, sample);
             conn.meta.clock = best_clock(&conn.meta.samples);
             conn.meta.clock_at = t4;
             (conn.meta.samples.len(), (sample.rtt + 0.5).floor() as i64)
@@ -1340,50 +1363,54 @@ fn query_param_present(raw_url: &str, name: &str) -> bool {
     };
     let q = q.split('#').next().unwrap_or(q);
     for part in q.split('&') {
-        let key = part.split('=').next().unwrap_or(part).replace('+', " ");
-        let key = percent_decode_lossy(&key);
-        if key == name {
+        let raw_key = part.split('=').next().unwrap_or(part);
+        if raw_key == name {
             return true;
+        }
+        if raw_key.contains('+') || raw_key.contains('%') {
+            let replaced = raw_key.replace('+', " ");
+            if percent_decode_lossy(&replaced) == name {
+                return true;
+            }
         }
     }
     false
 }
 
-fn origin_allowed(state: &State, headers: &HeaderMap, origin: Option<&str>) -> bool {
+fn origin_allowed(allowed_origins: &[String], headers: &HeaderMap, origin: Option<&str>) -> bool {
     let origin = match origin {
         Some(o) if !o.is_empty() => o,
         _ => return true,
     };
-    if !state.allowed_origins.is_empty() {
-        return state.allowed_origins.iter().any(|o| o == origin);
+    if !allowed_origins.is_empty() {
+        return allowed_origins.iter().any(|o| o == origin);
     }
     let origin_host = match parse_origin_host(origin) {
         Some(h) => h,
         None => return false,
     };
     let forwarded = first_comma_trimmed(header_str(headers, "x-forwarded-host"));
-    let host_header = header_str(headers, "host");
     let request_host = if !forwarded.is_empty() {
-        forwarded.to_string()
+        forwarded
     } else {
-        host_header.to_string()
+        header_str(headers, "host")
     };
     if request_host.is_empty() {
         return false;
     }
-    let strip_default_port = |h: &str| -> String {
+    fn strip_default_port(h: &str) -> &str {
         if let Some(p) = h.strip_suffix(":80") {
-            p.to_string()
+            p
         } else if let Some(p) = h.strip_suffix(":443") {
-            p.to_string()
+            p
         } else {
-            h.to_string()
+            h
         }
-    };
-    strip_default_port(&origin_host) == strip_default_port(&request_host)
+    }
+    strip_default_port(origin_host) == strip_default_port(request_host)
 }
 
-fn parse_origin_host(origin: &str) -> Option<String> {
+fn parse_origin_host(origin: &str) -> Option<&str> {
     let rest = origin
         .strip_prefix("http://")
         .or_else(|| origin.strip_prefix("https://"))
@@ -1393,82 +1420,78 @@ fn parse_origin_host(origin: &str) -> Option<String> {
     if authority.is_empty() {
         return None;
     }
-    Some(authority.to_string())
+    Some(authority)
+}
+
+fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+    let upgrade = headers
+        .get("upgrade")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("websocket"))
+        .unwrap_or(false);
+    upgrade
+        && header_str(headers, "connection")
+            .split(',')
+            .any(|p| p.trim().eq_ignore_ascii_case("upgrade"))
 }
 
 async fn handle(
-    AxumState(state): AxumState<Shared>,
+    AxumState(ctx): AxumState<AppCtx>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let headers = req.headers().clone();
-    let method = req.method().clone();
-    let uri = req.uri().clone();
-    let raw_url = uri
+    let raw_url = req
+        .uri()
         .path_and_query()
         .map(|pq| pq.as_str().to_string())
-        .unwrap_or_else(|| uri.path().to_string());
+        .unwrap_or_else(|| req.uri().path().to_string());
+    let is_head = req.method() == Method::HEAD;
+    let method_allowed = req.method() == Method::GET || is_head;
 
     // ---- WebSocket upgrade ------------------------------------------------
-    let upgrade_header = header_str(&headers, "upgrade").to_ascii_lowercase();
-    let connection_header = header_str(&headers, "connection").to_ascii_lowercase();
-    if upgrade_header == "websocket" && connection_header.split(',').any(|p| p.trim() == "upgrade") {
+    if is_websocket_upgrade(req.headers()) {
         let pathname = match pathname_of(&raw_url) {
             Some(p) => p,
             None => {
                 return resp(
                     StatusCode::BAD_REQUEST,
                     vec![("Connection", "close".into())],
-                    Vec::new(),
+                    Bytes::new(),
                     false,
                     false,
                 )
             }
         };
-        let (ws_path, allow_any_origin, allowed_origins) = {
-            let st = state.lock().unwrap();
-            (
-                st.ws_path.clone(),
-                st.allow_any_origin,
-                st.allowed_origins.clone(),
-            )
-        };
-        if !ws_path.is_empty() && pathname != ws_path && !pathname.ends_with(&ws_path) {
+        if !ctx.ws_path.is_empty() && pathname != &*ctx.ws_path && !pathname.ends_with(&*ctx.ws_path)
+        {
             return resp(
                 StatusCode::NOT_FOUND,
                 vec![("Connection", "close".into())],
-                Vec::new(),
+                Bytes::new(),
                 false,
                 false,
             );
         }
-        let origin = headers
-            .get("origin")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
-        if !allow_any_origin {
-            let allowed = {
-                let st = state.lock().unwrap();
-                let _ = &allowed_origins;
-                origin_allowed(&st, &headers, origin.as_deref())
-            };
-            if !allowed {
+        if !ctx.allow_any_origin {
+            let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
+            if !origin_allowed(&ctx.allowed_origins, req.headers(), origin) {
                 return resp(
                     StatusCode::FORBIDDEN,
                     vec![("Connection", "close".into())],
-                    Vec::new(),
+                    Bytes::new(),
                     false,
                     false,
                 );
             }
         }
-        let client_id = client_id_from_headers(&headers).unwrap_or_else(|| format!("guest_{}", random_id()));
-        let key = header_str(&headers, "sec-websocket-key").to_string();
+        let client_id = client_id_from_headers(req.headers())
+            .unwrap_or_else(|| format!("guest_{}", random_id()));
+        let key = header_str(req.headers(), "sec-websocket-key").to_string();
         if key.is_empty() {
             return resp(
                 StatusCode::BAD_REQUEST,
                 vec![("Connection", "close".into())],
-                Vec::new(),
+                Bytes::new(),
                 false,
                 false,
             );
@@ -1481,7 +1504,7 @@ async fn handle(
         let ip = addr.ip().to_string();
         let mut req = req;
         let on_upgrade = hyper::upgrade::on(&mut req);
-        let shared = state.clone();
+        let shared = ctx.shared.clone();
         tokio::spawn(async move {
             if let Ok(upgraded) = on_upgrade.await {
                 let config = WebSocketConfig::default()
@@ -1507,16 +1530,17 @@ async fn handle(
     }
 
     // ---- Plain HTTP -------------------------------------------------------
-    if method != Method::GET && method != Method::HEAD {
+    let headers = req.headers();
+    if !method_allowed {
         return resp(
             StatusCode::METHOD_NOT_ALLOWED,
             with_security(None, vec![("Allow", "GET, HEAD".into())]),
-            Vec::new(),
+            Bytes::new(),
             false,
             false,
         );
     }
-    let head_only = method == Method::HEAD;
+    let head_only = is_head;
     let pathname = match pathname_of(&raw_url) {
         Some(p) => p,
         None => {
@@ -1526,23 +1550,15 @@ async fn handle(
                     None,
                     vec![("Content-Type", "text/plain; charset=utf-8".into())],
                 ),
-                b"Bad request".to_vec(),
+                Bytes::from_static(b"Bad request"),
                 head_only,
                 false,
             )
         }
     };
 
-    let (public_dir, index_template, store_size) = {
-        let st = state.lock().unwrap();
-        (
-            st.public_dir.clone(),
-            st.index_template.clone(),
-            st.store.size(),
-        )
-    };
-
     if pathname == "/healthz" {
+        let store_size = ctx.shared.lock().unwrap().store.size();
         let uptime = START
             .get()
             .map(|s| s.elapsed().as_secs_f64())
@@ -1561,7 +1577,7 @@ async fn handle(
                     ("Cache-Control", "no-store".into()),
                 ],
             ),
-            body.into_bytes(),
+            Bytes::from(body),
             head_only,
             true,
         );
@@ -1569,41 +1585,41 @@ async fn handle(
 
     // ensureClientCookie
     let mut extra_headers: Vec<(&'static str, String)> = Vec::new();
-    if client_id_from_headers(&headers).is_none() {
+    if client_id_from_headers(headers).is_none() {
         let client_id = random_id();
-        extra_headers.push(("Set-Cookie", cookie_for(&headers, &client_id)));
+        extra_headers.push(("Set-Cookie", cookie_for(headers, &client_id)));
     }
 
     let base_name = base_name(&pathname);
     if base_name == "robots.txt" {
-        let (site_url, _) = base_url_for_request(&headers, &pathname);
+        let (site_url, _) = base_url_for_request(headers, &pathname);
         let body = format!(
             "User-agent: *\nAllow: /\nDisallow: /*?code=\n\nSitemap: {site_url}sitemap.xml\n"
         );
-        let mut extra = stdout_headers_common(extra_headers);
+        let mut extra = extra_headers;
         extra.push(("Content-Type", "text/plain; charset=utf-8".into()));
         extra.push(("Cache-Control", "no-store".into()));
         return resp(
             StatusCode::OK,
             with_security(None, extra),
-            body.into_bytes(),
+            Bytes::from(body),
             head_only,
             true,
         );
     }
     if base_name == "sitemap.xml" {
-        let (site_url, _) = base_url_for_request(&headers, &pathname);
+        let (site_url, _) = base_url_for_request(headers, &pathname);
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n  <url>\n    <loc>{}</loc>\n    <changefreq>monthly</changefreq>\n    <priority>1.0</priority>\n  </url>\n</urlset>\n",
             escape_html(&site_url)
         );
-        let mut extra = stdout_headers_common(extra_headers);
+        let mut extra = extra_headers;
         extra.push(("Content-Type", "application/xml; charset=utf-8".into()));
         extra.push(("Cache-Control", "no-store".into()));
         return resp(
             StatusCode::OK,
             with_security(None, extra),
-            body.into_bytes(),
+            Bytes::from(body),
             head_only,
             true,
         );
@@ -1612,21 +1628,21 @@ async fn handle(
     // Redirect extension-less paths to a trailing slash.
     if pathname != "/" && !pathname.ends_with('/') && extname(&pathname).is_empty() {
         let suffix = match raw_url.find('?') {
-            Some(i) => raw_url[i..].to_string(),
-            None => String::new(),
+            Some(i) => &raw_url[i..],
+            None => "",
         };
         let mut extra = extra_headers;
         extra.push(("Location", format!("{pathname}/{suffix}")));
         return resp(
             StatusCode::PERMANENT_REDIRECT,
             with_security(None, extra),
-            Vec::new(),
+            Bytes::new(),
             false,
             false,
         );
     }
 
-    let file = match resolve_static_file(&public_dir, &pathname) {
+    let (file, meta) = match resolve_static_file(ctx.public_dir.as_path(), &pathname).await {
         Some(f) => f,
         None => {
             let mut extra = extra_headers;
@@ -1634,26 +1650,27 @@ async fn handle(
             return resp(
                 StatusCode::NOT_FOUND,
                 with_security(None, extra),
-                b"Not found".to_vec(),
+                Bytes::from_static(b"Not found"),
                 head_only,
                 false,
             );
         }
     };
 
-    if extname(&file.to_string_lossy()).to_lowercase() == ".html" {
+    if extname(&file.to_string_lossy()).eq_ignore_ascii_case(".html") {
+        let index_template: &str = &ctx.index_template;
         if index_template.is_empty() {
             let mut extra = extra_headers;
             extra.push(("Content-Type", "text/plain; charset=utf-8".into()));
             return resp(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 with_security(None, extra),
-                b"index.html unavailable".to_vec(),
+                Bytes::from_static(b"index.html unavailable"),
                 head_only,
                 false,
             );
         }
-        let (site_url, base) = base_url_for_request(&headers, &pathname);
+        let (site_url, base) = base_url_for_request(headers, &pathname);
         let nonce = random_id_bytes(16);
         let has_code = query_param_present(&raw_url, "code");
         let robots_content = if has_code {
@@ -1680,25 +1697,55 @@ async fn handle(
         return resp(
             StatusCode::OK,
             with_security(Some(&nonce), extra),
-            html.into_bytes(),
+            Bytes::from(html),
             head_only,
             true,
         );
     }
 
-    let data = match std::fs::read(&file) {
-        Ok(d) => d,
-        Err(_) => {
-            let mut extra = extra_headers;
-            extra.push(("Content-Type", "text/plain; charset=utf-8".into()));
-            return resp(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                extra,
-                b"Read error".to_vec(),
-                head_only,
-                false,
-            );
-        }
+    let modified = meta.modified().ok();
+    let len = meta.len();
+    let cached = {
+        let cache = ctx.static_cache.lock().unwrap();
+        cache.get(&file).and_then(|entry| {
+            if entry.len == len && entry.modified == modified {
+                Some(entry.data.clone())
+            } else {
+                None
+            }
+        })
+    };
+    let data = match cached {
+        Some(d) => d,
+        None => match tokio::fs::read(&file).await {
+            Ok(d) => {
+                let data = Bytes::from(d);
+                let mut cache = ctx.static_cache.lock().unwrap();
+                if cache.len() >= STATIC_CACHE_MAX_ENTRIES {
+                    cache.clear();
+                }
+                cache.insert(
+                    file.clone(),
+                    CachedStatic {
+                        modified,
+                        len,
+                        data: data.clone(),
+                    },
+                );
+                data
+            }
+            Err(_) => {
+                let mut extra = extra_headers;
+                extra.push(("Content-Type", "text/plain; charset=utf-8".into()));
+                return resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    extra,
+                    Bytes::from_static(b"Read error"),
+                    head_only,
+                    false,
+                );
+            }
+        },
     };
     let mut extra = extra_headers;
     extra.push(("Content-Type", mime_for(&file).to_string()));
@@ -1710,10 +1757,6 @@ async fn handle(
         head_only,
         true,
     )
-}
-
-fn stdout_headers_common(extra_headers: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
-    extra_headers
 }
 
 // ---- WebSocket connection -------------------------------------------------
@@ -1767,7 +1810,7 @@ async fn run_connection(
                         }
                     }
                     Some(OutMsg::Ping) => {
-                        if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        if sink.send(Message::Ping(Bytes::new())).await.is_err() {
                             break;
                         }
                     }
@@ -1830,6 +1873,7 @@ fn spawn_timers(shared: Shared) {
     let heartbeat_shared = shared.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
+        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         interval.tick().await; // first tick is immediate; skip it
         loop {
             interval.tick().await;
@@ -1860,14 +1904,15 @@ fn spawn_timers(shared: Shared) {
     // Sweeper: expire absent hosts/players every 30s.
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
+        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         interval.tick().await;
         loop {
             interval.tick().await;
             let mut st = shared.lock().unwrap();
             let now = now_ms();
             let result = st.store.sweep(now, PLAYER_GRACE_MS, HOST_GRACE_MS);
+            let raw = Utf8Bytes::from_static("{\"type\":\"ended\",\"reason\":\"expired\"}");
             for code in &result.removed {
-                let raw = "{\"type\":\"ended\",\"reason\":\"expired\"}";
                 let targets: Vec<u64> = st
                     .conns
                     .iter()
@@ -1875,7 +1920,7 @@ fn spawn_timers(shared: Shared) {
                     .map(|(id, _)| *id)
                     .collect();
                 for id in targets {
-                    st.send_raw(id, raw);
+                    st.send_raw(id, &raw);
                     st.close_conn(id, 4003, "session expired");
                 }
             }
@@ -1898,14 +1943,16 @@ async fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(6101);
     let public_dir = std::env::var("PUBLIC_DIR").unwrap_or_else(|_| "public".to_string());
-    let public_dir = PathBuf::from(public_dir);
-    let index_template = std::fs::read_to_string(public_dir.join("index.html")).unwrap_or_default();
-    let allowed_origins: Vec<String> = std::env::var("ALLOWED_ORIGINS")
+    let public_dir = Arc::new(PathBuf::from(public_dir));
+    let index_template: Arc<str> =
+        std::fs::read_to_string(public_dir.join("index.html")).unwrap_or_default().into();
+    let allowed_origins: Arc<[String]> = std::env::var("ALLOWED_ORIGINS")
         .unwrap_or_default()
         .split(',')
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     let allow_any_origin = matches!(
         std::env::var("ALLOW_ANY_ORIGIN")
             .unwrap_or_default()
@@ -1914,31 +1961,35 @@ async fn main() {
         "1" | "true" | "yes"
     );
     let configured_ws_path = std::env::var("WS_PATH").unwrap_or_default().trim().to_string();
-    let ws_path = if configured_ws_path.is_empty() {
+    let ws_path: Arc<str> = if configured_ws_path.is_empty() {
         String::new()
     } else if configured_ws_path.starts_with('/') {
         configured_ws_path
     } else {
         format!("/{configured_ws_path}")
-    };
+    }
+    .into();
 
     let state: Shared = Arc::new(Mutex::new(State {
         store: RoomStore::default(),
         conns: HashMap::new(),
         join_attempts: HashMap::new(),
         next_conn_id: 0,
-        index_template,
-        public_dir,
-        allowed_origins,
-        allow_any_origin,
-        ws_path,
     }));
 
     spawn_timers(state.clone());
 
-    let app = Router::new()
-        .fallback(handle)
-        .with_state(state);
+    let ctx = AppCtx {
+        shared: state,
+        public_dir,
+        index_template,
+        allowed_origins,
+        allow_any_origin,
+        ws_path,
+        static_cache: Arc::new(Mutex::new(HashMap::new())),
+    };
+
+    let app = Router::new().fallback(handle).with_state(ctx);
 
     let addr_str = format!("{host}:{port}");
     let addr: SocketAddr = match tokio::net::lookup_host(&addr_str)
@@ -1961,6 +2012,9 @@ async fn main() {
     };
     let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
     println!("Buzzer listening on http://{host}:{actual_port}");
+    let listener = listener.tap_io(|stream| {
+        let _ = stream.set_nodelay(true);
+    });
 
     let shutdown = async {
         let ctrl_c = async {

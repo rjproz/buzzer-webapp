@@ -19,9 +19,6 @@ pub struct AppError {
 }
 
 impl AppError {
-    pub fn new(code: &'static str, message: &'static str, fatal: bool) -> Self {
-        AppError { code, message, fatal }
-    }
     pub fn fatal(code: &'static str, message: &'static str) -> Self {
         AppError { code, message, fatal: true }
     }
@@ -155,7 +152,6 @@ pub struct ClockSample {
 #[derive(Debug, Clone, Copy)]
 pub struct BestClock {
     pub offset: f64,
-    pub rtt: f64,
 }
 
 pub fn clock_sample(t1: f64, t2: f64, t3: f64, t4: f64) -> Option<ClockSample> {
@@ -173,31 +169,31 @@ pub fn clock_sample(t1: f64, t2: f64, t3: f64, t4: f64) -> Option<ClockSample> {
     Some(ClockSample { rtt, offset })
 }
 
-pub fn add_clock_sample(samples: &[ClockSample], sample: ClockSample) -> Vec<ClockSample> {
-    let mut next = samples.to_vec();
-    next.push(sample);
-    if next.len() > MAX_CLOCK_SAMPLES {
-        let keep = next.len() - MAX_CLOCK_SAMPLES;
-        next.drain(0..keep);
+pub fn add_clock_sample(samples: &mut Vec<ClockSample>, sample: ClockSample) {
+    if samples.len() >= MAX_CLOCK_SAMPLES {
+        let keep = samples.len() + 1 - MAX_CLOCK_SAMPLES;
+        samples.drain(0..keep);
     }
-    next
+    samples.push(sample);
 }
 
 pub fn best_clock(samples: &[ClockSample]) -> Option<BestClock> {
     if samples.is_empty() {
         return None;
     }
-    let mut lowest = samples.to_vec();
+    let mut order: Vec<usize> = (0..samples.len()).collect();
     // Stable sort by rtt (JS Array.prototype.sort is stable).
-    lowest.sort_by(|a, b| a.rtt.partial_cmp(&b.rtt).unwrap_or(std::cmp::Ordering::Equal));
-    let take = lowest.len().min(3);
-    let mut offsets: Vec<f64> = lowest[0..take].iter().map(|s| s.offset).collect();
+    order.sort_by(|&a, &b| {
+        samples[a]
+            .rtt
+            .partial_cmp(&samples[b].rtt)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let take = order.len().min(3);
+    let mut offsets: Vec<f64> = order[..take].iter().map(|&i| samples[i].offset).collect();
     offsets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let offset = offsets[offsets.len() / 2];
-    Some(BestClock {
-        offset,
-        rtt: lowest[0].rtt,
-    })
+    Some(BestClock { offset })
 }
 
 pub fn corrected_click(click_at: f64, offset: Option<f64>) -> Option<f64> {
@@ -215,11 +211,15 @@ pub fn corrected_click(click_at: f64, offset: Option<f64>) -> Option<f64> {
 // ---- Codes / names --------------------------------------------------------
 
 pub fn normalize_code(code: &str) -> String {
-    code.chars().filter(|c| c.is_ascii_digit()).take(CODE_LENGTH).collect()
+    code.bytes()
+        .filter(|b| b.is_ascii_digit())
+        .take(CODE_LENGTH)
+        .map(|b| b as char)
+        .collect()
 }
 
 pub fn is_valid_code(code: &str) -> bool {
-    code.len() == CODE_LENGTH && code.chars().all(|c| c.is_ascii_digit())
+    code.len() == CODE_LENGTH && code.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub fn sanitize_name(name: &str) -> String {
@@ -301,7 +301,6 @@ pub struct Buzz {
 
 pub struct JoinResult {
     pub player_id: String,
-    pub resumed: bool,
 }
 
 pub enum BuzzError {
@@ -333,7 +332,6 @@ pub struct Room {
     pub host_client_id: String,
     pub host_connected: bool,
     pub host_last_seen: i64,
-    pub created_at: i64,
     pub last_activity: i64,
     pub ended: bool,
     pub round_id: i64,
@@ -351,7 +349,6 @@ impl Room {
             host_client_id,
             host_connected: true,
             host_last_seen: now,
-            created_at: now,
             last_activity: now,
             ended: false,
             round_id: 0,
@@ -440,7 +437,6 @@ impl Room {
                 self.touch(now);
                 return Ok(JoinResult {
                     player_id: existing_id,
-                    resumed: true,
                 });
             }
             self.players_by_client.remove(client_id);
@@ -462,10 +458,7 @@ impl Room {
         });
         self.players_by_client.insert(client_id.to_string(), id.clone());
         self.touch(now);
-        Ok(JoinResult {
-            player_id: id,
-            resumed: false,
-        })
+        Ok(JoinResult { player_id: id })
     }
 
     pub fn resume_player(&mut self, client_id: &str, now: i64) -> Option<String> {
@@ -488,7 +481,12 @@ impl Room {
     pub fn remove_player(&mut self, player_id: &str) -> Option<Player> {
         let index = self.players.iter().position(|p| p.id == player_id)?;
         let player = self.players.remove(index);
-        if self.players_by_client.get(&player.client_id) == Some(&player_id.to_string()) {
+        if self
+            .players_by_client
+            .get(&player.client_id)
+            .map(|id| id == player_id)
+            .unwrap_or(false)
+        {
             self.players_by_client.remove(&player.client_id);
         }
         self.buzzes.retain(|b| b.player_id != player_id);
@@ -591,22 +589,6 @@ impl Room {
         });
     }
 
-    pub fn ranking(&mut self) -> Vec<(Buzz, usize, f64)> {
-        self.sort_buzzes();
-        let first_click = self.buzzes.first().map(|b| b.click_server);
-        self.buzzes
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                let since_first = match first_click {
-                    None => 0.0,
-                    Some(f) => (b.click_server - f).max(0.0),
-                };
-                (b.clone(), i + 1, since_first)
-            })
-            .collect()
-    }
-
     pub fn prune_players(&mut self, now: i64, grace_ms: i64) -> Vec<Player> {
         let removed: Vec<Player> = self
             .players
@@ -634,18 +616,25 @@ impl Room {
                 })
             })
             .collect();
+        self.sort_buzzes();
+        let first_click = self.buzzes.first().map(|b| b.click_server);
         let buzzes: Vec<Value> = self
-            .ranking()
-            .into_iter()
-            .map(|(b, rank, since)| {
+            .buzzes
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let since_first = match first_click {
+                    None => 0.0,
+                    Some(f) => (b.click_server - f).max(0.0),
+                };
                 let mut m = Map::new();
-                m.insert("playerId".into(), Value::String(b.player_id));
-                m.insert("name".into(), Value::String(b.name));
+                m.insert("playerId".into(), Value::String(b.player_id.clone()));
+                m.insert("name".into(), Value::String(b.name.clone()));
                 m.insert("clickServer".into(), js_number_value(b.click_server));
                 m.insert("receivedAt".into(), Value::from(b.received_at));
-                m.insert("tz".into(), Value::String(b.tz));
-                m.insert("rank".into(), Value::from(rank));
-                m.insert("sinceFirstMs".into(), js_number_value(since));
+                m.insert("tz".into(), Value::String(b.tz.clone()));
+                m.insert("rank".into(), Value::from(i + 1));
+                m.insert("sinceFirstMs".into(), js_number_value(since_first));
                 Value::Object(m)
             })
             .collect();
@@ -670,7 +659,6 @@ pub struct RoomStore {
 
 pub struct Hosted {
     pub code: String,
-    pub created: bool,
 }
 
 pub struct SweepResult {
@@ -710,10 +698,7 @@ impl RoomStore {
             existing.host_connected = true;
             existing.host_last_seen = now;
             existing.touch(now);
-            return Ok(Hosted {
-                code: normalized,
-                created: false,
-            });
+            return Ok(Hosted { code: normalized });
         }
         if self.rooms.len() >= self.max_rooms {
             return Err(AppError::fatal(
@@ -723,10 +708,7 @@ impl RoomStore {
         }
         self.rooms
             .insert(normalized.clone(), Room::new(normalized.clone(), client_id.to_string(), now));
-        Ok(Hosted {
-            code: normalized,
-            created: true,
-        })
+        Ok(Hosted { code: normalized })
     }
 
     pub fn get(&self, code: &str) -> Option<&Room> {
